@@ -328,6 +328,11 @@ EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
 EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='no-reply@psycheversity.com')
+# Second SMTP account used only for the bulk reminder emails (daily / evening / missed-day nudges
+# and admin manual campaigns), so they never use up the main account's daily quota that sign-up
+# codes and other transactional emails depend on. Empty = reminders use the main account too.
+REMINDER_EMAIL_HOST_USER = env('REMINDER_EMAIL_HOST_USER', default='')
+REMINDER_EMAIL_HOST_PASSWORD = env('REMINDER_EMAIL_HOST_PASSWORD', default='')
 SITE_BASE_URL = env('SITE_BASE_URL', default='https://psycheversity.com')
 
 # Signups from this moment on must tick the email-consent box before receiving manual

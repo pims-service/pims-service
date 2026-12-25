@@ -65,7 +65,9 @@ def send_notification(self, notification_id):
                 else:
                     email_content = build_daily_nudge_email(first_name, phase=phase, day_in_phase=day)
 
-                _send_participant_email(email_content, user.email)
+                # Daily / evening / missed-day reminders: the separate reminder account.
+                from emails.connections import reminder_connection
+                _send_participant_email(email_content, user.email, connection=reminder_connection())
                 logger.info("Successfully sent daily activity nudge email to %s", user.email)
             else:
                 from emails.builder import build_assessment_due_email
@@ -437,7 +439,11 @@ def send_manual_email_task(self, notification_id):
         content = build_manual_email(user, campaign.subject, campaign.body)
         # Test sends go to the team inbox, not the admin account's own address.
         recipient = settings.SUPPORT_ADMIN_EMAIL if campaign.segment == 'test' else user.email
+        # Bulk campaigns go through the reminder account so they can't use up the main
+        # account's quota that sign-up codes rely on.
+        from emails.connections import reminder_connection
         msg = EmailMultiAlternatives(
+            connection=reminder_connection(),
             subject=content['subject'],
             body=content['text_content'],
             from_email=settings.DEFAULT_FROM_EMAIL,

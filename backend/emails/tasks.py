@@ -21,6 +21,7 @@ def _send_participant_email(
     recipient: str,
     *,
     attachments: list[tuple[str, bytes, str]] | None = None,
+    connection=None,
 ) -> None:
     from django.core.mail import EmailMultiAlternatives
 
@@ -30,6 +31,7 @@ def _send_participant_email(
         from_email=settings.PARTICIPANT_EMAIL_FROM,
         to=[recipient],
         reply_to=[settings.PARTICIPANT_EMAIL_REPLY_TO],
+        connection=connection,
     )
     msg.attach_alternative(email_content['html_content'], 'text/html')
     for filename, content, mimetype in attachments or []:
