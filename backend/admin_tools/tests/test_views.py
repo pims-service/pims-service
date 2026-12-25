@@ -471,3 +471,37 @@ def test_generate_t1_export_csv_task(admin_user, test_group):
     data_row = rows[1]
     assert data_row[0] == str(user.user_id)
     assert "10" in csv_content
+
+
+@pytest.mark.django_db
+def test_dashboard_phase_label_after_last_phase_ended(admin_client):
+    """Once every phase has ended the card must not say 'Pre-Launch'."""
+    import datetime
+    today = timezone.localdate()
+    Phase.objects.create(phase_number=1, name='Main Intervention Phase',
+                         start_date=today - datetime.timedelta(days=60),
+                         end_date=today - datetime.timedelta(days=30))
+    response = admin_client.get(reverse('dashboard_analytics'))
+    assert response.data['current_phase_name'] == 'Main Intervention Phase (ended)'
+
+
+@pytest.mark.django_db
+def test_dashboard_phase_label_before_first_phase(admin_client):
+    import datetime
+    today = timezone.localdate()
+    Phase.objects.create(phase_number=1, name='Main Intervention Phase',
+                         start_date=today + datetime.timedelta(days=5),
+                         end_date=today + datetime.timedelta(days=35))
+    response = admin_client.get(reverse('dashboard_analytics'))
+    assert response.data['current_phase_name'] == 'Pre-Launch'
+
+
+@pytest.mark.django_db
+def test_dashboard_phase_label_during_phase(admin_client):
+    import datetime
+    today = timezone.localdate()
+    Phase.objects.create(phase_number=1, name='Main Intervention Phase',
+                         start_date=today - datetime.timedelta(days=5),
+                         end_date=today + datetime.timedelta(days=5))
+    response = admin_client.get(reverse('dashboard_analytics'))
+    assert response.data['current_phase_name'] == 'Main Intervention Phase'

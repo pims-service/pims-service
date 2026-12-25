@@ -5,8 +5,9 @@ import AdminFollowUpsPage from '../pages/AdminFollowUpsPage';
 import api from '../services/api';
 
 // Mock the API service
-vi.mock('../services/api', () => {
+vi.mock('../services/api', async (importOriginal) => {
   return {
+    readPage: (await importOriginal<typeof import('../services/api')>()).readPage,
     default: {
       get: vi.fn(),
       patch: vi.fn(),

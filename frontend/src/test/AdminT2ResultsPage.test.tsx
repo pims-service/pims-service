@@ -5,7 +5,8 @@ import AdminT2ResultsPage from '../pages/AdminT2ResultsPage';
 import { questionnairesApi } from '../services/api';
 
 // Mock the API service
-vi.mock('../services/api', () => ({
+vi.mock('../services/api', async (importOriginal) => ({
+  readPage: (await importOriginal<typeof import('../services/api')>()).readPage,
   questionnairesApi: {
     getAdminT2Responses: vi.fn(),
     getAdminT2Detail: vi.fn(),

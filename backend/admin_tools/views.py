@@ -267,7 +267,13 @@ class AdminDashboardAnalyticsView(APIView):
         # --- Phase Status ---
         today = local_now.date()
         current_phase = Phase.objects.filter(start_date__lte=today, end_date__gte=today).first()
-        current_phase_name = current_phase.name if current_phase else "Pre-Launch"
+        if current_phase:
+            current_phase_name = current_phase.name
+        else:
+            # "Pre-Launch" only before the first phase starts; once phases
+            # have run, say the last one ended instead of claiming pre-launch.
+            last_phase = Phase.objects.filter(start_date__lte=today).order_by('-end_date').first()
+            current_phase_name = f"{last_phase.name} (ended)" if last_phase else "Pre-Launch"
 
         # --- Engagement Trend: SINGLE aggregated query instead of 7 separate ones ---
         day_start_7 = (local_now - datetime.timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)

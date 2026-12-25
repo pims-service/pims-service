@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Loader2, AlertCircle, HelpCircle, CheckCircle2, Clock, MessageSquare, X, ChevronLeft, ChevronRight } from 'lucide-react';
-import api from '../services/api';
+import api, { readPage } from '../services/api';
 import { useNotifications } from '../hooks/useNotifications';
 
 const AdminSupportQueriesPage: React.FC = () => {
@@ -27,19 +27,11 @@ const AdminSupportQueriesPage: React.FC = () => {
         params: { page }
       });
       const data = res.data;
-      if (data && typeof data === 'object' && 'results' in data && Array.isArray(data.results)) {
-        setTickets(data.results);
-        setTotalCount(data.count || 0);
-        setHasNext(!!data.next);
-        setHasPrev(!!data.previous);
-      } else if (Array.isArray(data)) {
-        setTickets(data);
-        setTotalCount(data.length);
-        setHasNext(false);
-        setHasPrev(false);
-      } else {
-        setTickets([]);
-      }
+      const pageData = readPage(data);
+      setTickets(pageData.results);
+      setTotalCount(pageData.count);
+      setHasNext(!!pageData.next);
+      setHasPrev(!!pageData.previous);
       setCurrentPage(page);
       setError(null);
     } catch (err: any) {
