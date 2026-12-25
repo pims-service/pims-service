@@ -21,6 +21,7 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
 
     triggered = False
     reasons = []
+    short_reasons = []  # plain labels sent to the Make safety webhook
 
     # 1. PHQ-9 Item 9 >= 1  (order 33 after section-header insertion)
     item_9_response = Response.objects.filter(
@@ -40,6 +41,7 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
         if val >= 1:
             triggered = True
             reasons.append(f"PHQ-9 Item 9 with score {val} (Suicidal Ideation/Self-Harm)")
+            short_reasons.append("PHQ-9 item 9")
 
     # 2. SIDAS Item 3 > 0 (closeness to attempt, order 80 after section-header insertion)
     sidas_3_response = Response.objects.filter(
@@ -51,12 +53,14 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
         if val_sidas_3 > 0:
             triggered = True
             reasons.append(f"SIDAS Item 3 with score {val_sidas_3} (Closeness to suicide attempt)")
+            short_reasons.append("SIDAS item 3")
 
     # 3. SIDAS Total >= 21
     sidas_total = response_set.scores.get('SIDAS_TOTAL')
     if sidas_total is not None and sidas_total >= 21:
         triggered = True
         reasons.append(f"SIDAS Total with score {sidas_total} (High suicide risk)")
+        short_reasons.append("SIDAS total")
 
     if triggered:
         if not response_set.suicide_risk_triggered:
@@ -67,6 +71,32 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
         reasons_str = ", ".join(reasons)
         from django.db import transaction
         from notifications.tasks import send_notification
+
+        # 0. Safety webhook to Make (emails the participant the helpline message).
+        # Every flag, regardless of consent/unsubscribe/screen-out. The conditional
+        # update claims the response set exactly once, so repeated draft saves and
+        # concurrent requests can't send it twice.
+        queued_at = timezone.now()
+        claimed = ResponseSet.objects.filter(
+            pk=response_set.pk, safety_webhook_queued_at__isnull=True
+        ).update(safety_webhook_queued_at=queued_at)
+        # Keep the in-memory instance in step with the DB: a later full .save() of a
+        # stale instance would otherwise write NULL back and allow a second send.
+        if claimed:
+            response_set.safety_webhook_queued_at = queued_at
+        elif response_set.safety_webhook_queued_at is None:
+            response_set.safety_webhook_queued_at, response_set.safety_webhook_sent_at = (
+                ResponseSet.objects.filter(pk=response_set.pk)
+                .values_list('safety_webhook_queued_at', 'safety_webhook_sent_at').first()
+            )
+        if claimed:
+            from .safety_webhook import payload_for_user
+            from .tasks import send_safety_webhook_task
+            webhook_payload = payload_for_user(user, ", ".join(short_reasons))
+            transaction.on_commit(
+                lambda p=webhook_payload, rs_id=str(response_set.pk):
+                    send_safety_webhook_task.delay(p, [rs_id])
+            )
 
         # 1. Notify admins (only once per response set)
         admin_cache_key = f"risk_admin_alerted_{response_set.id}"

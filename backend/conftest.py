@@ -73,3 +73,39 @@ def test_phase(db):
         start_date=today,
         end_date=today + timedelta(days=7)
     )
+
+
+@pytest.fixture(autouse=True)
+def safety_webhook_stub(settings):
+    """Never reach the real Make webhook from tests. The stub accepts every POST;
+    tests can inspect `safety_webhook_stub.calls` (list of decoded JSON payloads)
+    or set `safety_webhook_stub.fail = True` to simulate an outage."""
+    import json
+    from unittest.mock import patch
+
+    settings.MAKE_SAFETY_WEBHOOK_URL = 'https://hook.example.invalid/test'
+
+    class _Resp:
+        status = 200
+        def read(self, n=-1):
+            return b'Accepted'
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    class _Stub:
+        calls = []
+        fail = False
+        def __call__(self, req, timeout=None):
+            self.attempts += 1
+            if self.fail:
+                raise OSError('simulated webhook outage')
+            self.calls.append(json.loads(req.data.decode('utf-8')))
+            return _Resp()
+
+    stub = _Stub()
+    stub.calls = []
+    stub.attempts = 0
+    with patch('questionnaires.safety_webhook.urllib.request.urlopen', stub):
+        yield stub

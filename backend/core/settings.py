@@ -345,6 +345,10 @@ PARTICIPANT_EMAIL_FROM = env(
 )
 PARTICIPANT_EMAIL_REPLY_TO = env('PARTICIPANT_EMAIL_REPLY_TO', default='support@psycheversity.com')
 SUPPORT_ADMIN_EMAIL = env('SUPPORT_ADMIN_EMAIL', default='support@psycheversity.com')
+
+# Make (make.com) webhook that emails a flagged participant the helpline message.
+# Server-side only: never expose to the frontend or commit the URL.
+MAKE_SAFETY_WEBHOOK_URL = env('MAKE_SAFETY_WEBHOOK_URL', default='')
 PARTICIPANT_WITHDRAW_URL = env('PARTICIPANT_WITHDRAW_URL', default='')
 PARTICIPANT_SUPPORT_URL = env('PARTICIPANT_SUPPORT_URL', default='')
 
