@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import User
 from .serializers import (
-    UserSerializer, SignupSerializer, CustomTokenObtainPairSerializer,
+    UserSerializer, SignupSerializer, CustomTokenObtainPairSerializer, tokens_for_user,
     ForgotPasswordRequestSerializer, ResetPasswordSerializer, VerifyResetOTPSerializer
 )
 from .delete_utils import get_self_delete_confirmation_phrase
@@ -13,6 +13,16 @@ class RegisterView(generics.CreateAPIView):
     queryset = User.objects.all()
     permission_classes = (permissions.AllowAny,)
     serializer_class = SignupSerializer
+
+    def create(self, request, *args, **kwargs):
+        # Log the new participant straight in (same tokens as /api/login/), so the
+        # frontend can skip the login page; people were dropping off there.
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        data = dict(serializer.data)
+        data.update(tokens_for_user(user))
+        return Response(data, status=status.HTTP_201_CREATED, headers=self.get_success_headers(serializer.data))
 
 class ProfileView(generics.RetrieveUpdateAPIView):
     serializer_class = UserSerializer

@@ -71,3 +71,24 @@ def test_send_otp_limits_codes_per_ip(api_client):
     # Another client IP still gets codes.
     other = api_client.post(url, {"email": "ip_last@example.com"}, HTTP_X_REAL_IP="203.0.113.8")
     assert other.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.django_db
+def test_signup_logs_the_new_user_straight_in(api_client):
+    """Sign-up returns the same tokens + user info as login, so the app skips the login page."""
+    Role.objects.get_or_create(name='Participant')
+    EmailVerificationOTP.objects.create(email="auto@example.com", otp="444444")
+
+    response = api_client.post(reverse('register'), _payload("auto@example.com", "444444", "autouser"))
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert response.data['access'] and response.data['refresh']
+    assert response.data['user']['username'] == "autouser"
+    assert response.data['user']['role'] == "Participant"
+    assert response.data['user']['has_completed_sociodemographic'] is False
+    assert 'password' not in response.data
+
+    api_client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+    profile = api_client.get(reverse('profile'))
+    assert profile.status_code == status.HTTP_200_OK
+    assert profile.data['username'] == "autouser"
