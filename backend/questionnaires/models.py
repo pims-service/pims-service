@@ -100,6 +100,11 @@ class ResponseSet(models.Model):
         default='PENDING',
         db_index=True
     )
+    # Safety webhook (Make sends the participant the helpline email).
+    # queued_at: claimed for sending (set once, so repeated draft saves don't resend).
+    # sent_at: Make accepted the POST.
+    safety_webhook_queued_at = models.DateTimeField(null=True, blank=True)
+    safety_webhook_sent_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [

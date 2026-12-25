@@ -349,3 +349,43 @@ def refresh_suicide_risk_admin_cache_task():
         "opt_in_count": payload["opt_in_count"],
         "last_refreshed_at": payload["last_refreshed_at"],
     }
+
+
+# Seconds to wait before each retry of a failed safety webhook POST (~18 min in total).
+SAFETY_WEBHOOK_RETRY_DELAYS = [30, 60, 120, 300, 600]
+
+
+@shared_task(bind=True, max_retries=len(SAFETY_WEBHOOK_RETRY_DELAYS))
+def send_safety_webhook_task(self, payload, response_set_ids=None):
+    """
+    POST a flagged participant's details to the Make safety webhook (Make emails them
+    the helpline message). Retries with backoff; if every attempt fails, emails the
+    team inbox so someone contacts the participant by hand.
+    """
+    from django.utils import timezone
+    from .models import ResponseSet
+    from .safety_webhook import WebhookNotConfigured, email_support_about_failure, post_payload
+
+    pid = payload.get('participant_id')
+    try:
+        status, _ = post_payload(payload)
+    except WebhookNotConfigured as exc:
+        logger.critical('Safety webhook NOT sent for participant %s: %s', pid, exc)
+        email_support_about_failure(payload, exc)
+        return {'status': 'not_configured', 'participant_id': pid}
+    except Exception as exc:
+        attempt = self.request.retries
+        if attempt < self.max_retries:
+            logger.warning('Safety webhook POST failed for participant %s (attempt %s): %s',
+                           pid, attempt + 1, exc)
+            raise self.retry(exc=exc, countdown=SAFETY_WEBHOOK_RETRY_DELAYS[attempt])
+        logger.critical('Safety webhook FAILED for participant %s after %s attempts: %s',
+                        pid, attempt + 1, exc)
+        email_support_about_failure(payload, exc)
+        return {'status': 'failed', 'participant_id': pid}
+
+    if response_set_ids:
+        ResponseSet.objects.filter(pk__in=response_set_ids).update(safety_webhook_sent_at=timezone.now())
+    logger.info('Safety webhook sent for participant %s (HTTP %s, reason: %s)',
+                pid, status, payload.get('reason'))
+    return {'status': 'sent', 'participant_id': pid}
