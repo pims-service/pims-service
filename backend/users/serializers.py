@@ -116,12 +116,15 @@ class SignupSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"otp": "OTP verification code is required."})
 
             from .models import EmailVerificationOTP
+            # Accept any unused code sent to this address, not only the newest: people
+            # often press "Resend" and then type the code from the first email to arrive.
             otp_record = EmailVerificationOTP.objects.filter(
-                email=email,
+                email__iexact=email,
+                otp=otp.strip(),
                 is_verified=False
             ).order_by('-created_at').first()
 
-            if not otp_record or otp_record.otp != otp:
+            if not otp_record:
                 raise serializers.ValidationError({"otp": "Invalid verification code."})
 
             if not otp_record.is_valid():
@@ -146,12 +149,12 @@ class SignupSerializer(serializers.ModelSerializer):
         otp = validated_data.pop('otp', None)
         email_consent = validated_data.pop('email_consent', False)
 
-        # Mark OTP as verified
+        # Mark every outstanding code for this address as used, so none can be reused.
         if otp:
             from .models import EmailVerificationOTP
             EmailVerificationOTP.objects.filter(
-                email=validated_data['email'],
-                otp=otp
+                email__iexact=validated_data['email'],
+                is_verified=False
             ).update(is_verified=True)
         
         # Ensure default Role (Participant) exists

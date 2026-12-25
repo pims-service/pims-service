@@ -58,8 +58,10 @@ def test_eligibility_rules():
 
 @pytest.mark.django_db
 def test_segments_not_started_and_stopped():
-    never = _participant("me_never", created_at=timezone.now() - timedelta(days=3))
-    too_new = _participant("me_toonew", created_at=timezone.now() - timedelta(hours=10))
+    # Recent signups need email_consent (EMAIL_CONSENT_REQUIRED_FROM), otherwise this test
+    # starts failing once "3 days ago" falls after that date.
+    never = _participant("me_never", created_at=timezone.now() - timedelta(days=3), email_consent=True)
+    too_new = _participant("me_toonew", created_at=timezone.now() - timedelta(hours=10), email_consent=True)
     stopped = _participant("me_stopped")
     active = _participant("me_active")
     _submit(stopped, days_ago=5)
