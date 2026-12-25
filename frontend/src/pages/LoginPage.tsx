@@ -4,6 +4,7 @@ import api from '../services/api';
 import { useTranslation } from 'react-i18next';
 import { User, Loader2, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
 import PasswordInput from '../components/Auth/PasswordInput';
+import { storeAuthSession, postLoginPath } from '../utils/authSession';
 
 const LoginPage: React.FC = () => {
 
@@ -53,28 +54,9 @@ const LoginPage: React.FC = () => {
       const response = await api.post('/login/', formData);
       const data = response.data;
 
-      // Persist tokens
-      localStorage.setItem('access_token', data.access);
-      localStorage.setItem('refresh_token', data.refresh);
-
+      storeAuthSession(data);
       if (data.user) {
-        // Persist user info for UI/Logic
-        localStorage.setItem('user_role', data.user.role);
-        localStorage.setItem('user_full_name', data.user.full_name || data.user.username);
-        localStorage.setItem('has_completed_sociodemographic', String(data.user.has_completed_sociodemographic));
-        localStorage.setItem('due_milestone', data.user.due_milestone || '');
-        localStorage.setItem('is_disqualified', String(data.user.is_disqualified || false));
-
-        // Redirection based on role and onboarding status
-        if (data.user.role === 'Admin') {
-          window.location.href = '/admin';
-        } else if (data.user.is_disqualified) {
-          window.location.href = '/dashboard';
-        } else if (data.user.has_completed_sociodemographic === false || data.user.due_milestone === 'SIGNUP') {
-          window.location.href = '/sociodemographic';
-        } else {
-          window.location.href = '/dashboard';
-        }
+        window.location.href = postLoginPath(data.user);
       }
     } catch (err: any) {
       if (err.response?.status === 401) {

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { User, Mail, Phone, Calendar, ArrowRight, ArrowLeft, CheckCircle2, AlertCircle, Loader2, Key, RefreshCw, X, ShieldCheck } from 'lucide-react';
 import PasswordInput from '../components/Auth/PasswordInput';
 import OtpInput from '../components/Auth/OtpInput';
+import { storeAuthSession, postLoginPath } from '../utils/authSession';
 
 const COUNTRY_CODES = [
   { code: '+92', name: 'PK', label: 'Pakistan (+92)' },
@@ -334,7 +335,16 @@ const RegisterPage: React.FC = () => {
 
         clearDraft();
         setSuccess(true);
-        setTimeout(() => navigate('/login', { state: { message: 'Account created successfully. Please log in.', registered: true, username: formData.username, userId } }), 2000);
+        // Auto-login: the server returns the same tokens as /login/, so go straight to the
+        // next onboarding step (people were dropping off on the login page). The short wait
+        // lets the pixel request above leave before the full-page navigation.
+        const data = response.data;
+        if (data?.access && data?.refresh && data?.user) {
+          storeAuthSession(data);
+          setTimeout(() => { window.location.href = postLoginPath(data.user); }, 800);
+        } else {
+          setTimeout(() => navigate('/login', { state: { message: 'Account created successfully. Please log in.', registered: true, username: formData.username, userId } }), 2000);
+        }
       }
 
     } catch (err: any) {
@@ -372,8 +382,8 @@ const RegisterPage: React.FC = () => {
             <CheckCircle2 className="w-16 h-16 text-black" />
           </div>
           <h2 className="text-2xl font-bold text-zinc-900">Registration Successful!</h2>
-          <p className="text-zinc-600">Your account has been created. Redirecting to login...</p>
-          <p className="font-urdu text-zinc-500 text-sm">آپ کا اکاؤنٹ بن گیا۔ لاگ ان صفحے پر جا رہے ہیں۔</p>
+          <p className="text-zinc-600">Your account has been created. Taking you to the next step...</p>
+          <p className="font-urdu text-zinc-500 text-sm">آپ کا اکاؤنٹ بن گیا۔ اگلے مرحلے پر جا رہے ہیں۔</p>
         </div>
       </div>
     );

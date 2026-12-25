@@ -186,6 +186,36 @@ class SignupSerializer(serializers.ModelSerializer):
         
         return user
 
+def auth_user_payload(user):
+    """User info returned with JWT tokens (login, and auto-login after sign-up)."""
+    dob = user.date_of_birth
+    if dob:
+        from datetime import date, datetime
+        dob_str = dob.strftime('%Y-%m-%d') if isinstance(dob, (date, datetime)) else str(dob)
+    else:
+        dob_str = None
+    return {
+        'id': user.pk,
+        'username': user.username,
+        'email': user.email,
+        'full_name': user.full_name,
+        'date_of_birth': dob_str,
+        'role': user.role.name if user.role else 'Participant',
+        'has_completed_sociodemographic': user.has_completed_sociodemographic,
+        'has_completed_posttest': user.has_completed_posttest,
+        'is_posttest_due': user.is_posttest_due,
+        'due_milestone': user.get_due_milestone,
+        'is_disqualified': user.is_disqualified,
+    }
+
+
+def tokens_for_user(user):
+    """Same token pair the login endpoint issues."""
+    from rest_framework_simplejwt.tokens import RefreshToken
+    refresh = RefreshToken.for_user(user)
+    return {'refresh': str(refresh), 'access': str(refresh.access_token), 'user': auth_user_payload(user)}
+
+
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
         username = attrs.get('username')
@@ -199,31 +229,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         data = super().validate(attrs)
         
-        # Safely handle date_of_birth if it's already a string or datetime
-        dob = self.user.date_of_birth
-        if dob:
-            from datetime import date, datetime
-            if isinstance(dob, (date, datetime)):
-                dob_str = dob.strftime('%Y-%m-%d')
-            else:
-                dob_str = str(dob)
-        else:
-            dob_str = None
-            
-        data['user'] = {
-            'id': self.user.pk,
-            'username': self.user.username,
-            'email': self.user.email,
-            'full_name': self.user.full_name,
-            'date_of_birth': dob_str,
-            'role': self.user.role.name if self.user.role else 'Participant',
-            'has_completed_sociodemographic': self.user.has_completed_sociodemographic,
-            'has_completed_posttest': self.user.has_completed_posttest,
-            'is_posttest_due': self.user.is_posttest_due,
-            'due_milestone': self.user.get_due_milestone,
-            'is_disqualified': self.user.is_disqualified,
-        }
-        
+        data['user'] = auth_user_payload(self.user)
         return data
 
 
