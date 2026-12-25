@@ -35,6 +35,14 @@ def send_notification(self, notification_id):
                 notification.status = 'failed'
                 notification.save(update_fields=['status'])
                 return {'status': 'failed', 'reason': 'missing_email', 'notification_id': notification_id}
+
+            # Checked at send time, so someone who unsubscribes after this was queued is still skipped.
+            if not user.accepts_reminder_emails:
+                logger.info("User %s unsubscribed; skipping reminder email.", user.username)
+                notification.status = 'failed'
+                notification.message = f"{notification.message} (skipped: unsubscribed)"
+                notification.save(update_fields=['status', 'message'])
+                return {'status': 'skipped', 'reason': 'unsubscribed', 'notification_id': notification_id}
                 
             name = user.display_name
             
@@ -109,7 +117,9 @@ def check_and_send_daily_reminders(reminder_type='morning'):
     
     # Find active participants who haven't finished baseline yet OR have finished it but haven't submitted today
     # (Actually, users only start daily tasks AFTER baseline)
-    participants = User.objects.filter(has_completed_sociodemographic=True, is_active=True)
+    participants = User.objects.filter(
+        has_completed_sociodemographic=True, is_active=True, email_unsubscribed_at__isnull=True,
+    )
     
     reminded_count = 0
     for user in participants:
@@ -160,8 +170,9 @@ def send_longitudinal_milestone_reminders():
     User = get_user_model()
     # Query chunking for KVM2 memory optimization
     active_participants = User.objects.filter(
-        is_active=True, 
-        has_completed_sociodemographic=True
+        is_active=True,
+        has_completed_sociodemographic=True,
+        email_unsubscribed_at__isnull=True,  # unsubscribed: no reminder emails
     ).iterator(chunk_size=1000)
 
     reminded_count = 0
