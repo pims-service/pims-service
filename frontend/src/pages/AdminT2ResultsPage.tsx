@@ -14,7 +14,7 @@ import {
   Download,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { questionnairesApi } from '../services/api';
+import { questionnairesApi, groupsApi, readPage } from '../services/api';
 
 interface RawResponse {
   id: string;
@@ -46,6 +46,9 @@ const AdminT2ResultsPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('All');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [groupOptions, setGroupOptions] = useState<string[]>([]);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -61,22 +64,14 @@ const AdminT2ResultsPage: React.FC = () => {
   const fetchSubmissions = async (page: number = 1) => {
     setLoading(true);
     try {
-      const response = await questionnairesApi.getAdminT2Responses(page);
+      const response = await questionnairesApi.getAdminT2Responses(page, { search: debouncedSearch, group: selectedGroup });
       
       const data = response.data;
-      if (data && typeof data === 'object' && 'results' in data && Array.isArray(data.results)) {
-        setSubmissions(data.results);
-        setTotalCount(data.count || 0);
-        setHasNext(!!data.next);
-        setHasPrev(!!data.previous);
-      } else if (Array.isArray(data)) {
-        setSubmissions(data);
-        setTotalCount(data.length);
-        setHasNext(false);
-        setHasPrev(false);
-      } else {
-        setSubmissions([]);
-      }
+      const pageData = readPage(data);
+      setSubmissions(pageData.results);
+      setTotalCount(pageData.count);
+      setHasNext(!!pageData.next);
+      setHasPrev(!!pageData.previous);
 
       setCurrentPage(page);
       setError(null);
@@ -86,11 +81,32 @@ const AdminT2ResultsPage: React.FC = () => {
       setSubmissions([]);
     } finally {
       setLoading(false);
+      setHasLoadedOnce(true);
     }
   };
 
+  // Search waits for a pause in typing. Search and group filters run on the server,
+  // so the total and the pages always match the filter.
   useEffect(() => {
-    fetchSubmissions();
+    const t = setTimeout(() => setDebouncedSearch(searchQuery.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    fetchSubmissions(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch, selectedGroup]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await groupsApi.list();
+        const names = readPage<{ name: string }>(res.data).results.map(g => g.name).filter(Boolean);
+        setGroupOptions([...names.sort(), 'Unassigned']);
+      } catch {
+        setGroupOptions(['Unassigned']);
+      }
+    })();
   }, []);
 
   // Polling logic for Export Task
@@ -177,17 +193,11 @@ const AdminT2ResultsPage: React.FC = () => {
     }
   };
 
-  const filteredSubmissions = (submissions || []).filter(s => {
-    if (!s) return false;
-    const matchesSearch = s.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.username?.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesGroup = selectedGroup === 'All' ? true : (s.group_name || 'Unassigned') === selectedGroup;
-    return matchesSearch && matchesGroup;
-  });
+  // Rows arrive already filtered by the server (search/group params).
+  const filteredSubmissions = (submissions || []).filter(Boolean);
+  const uniqueGroups = groupOptions;
 
-  const uniqueGroups = Array.from(new Set((submissions || []).map(s => s?.group_name || 'Unassigned')));
-
-  if (loading) {
+  if (loading && !hasLoadedOnce) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4">
         <RotateCw className="w-8 h-8 text-zinc-400 animate-spin" />
@@ -238,7 +248,7 @@ const AdminT2ResultsPage: React.FC = () => {
               className="px-3 py-2 bg-white border border-zinc-200 rounded-lg focus:outline-none text-sm text-zinc-700 cursor-pointer"
             >
               <option value="All">All Groups</option>
-              {uniqueGroups.sort().map(grp => (
+              {uniqueGroups.map(grp => (
                 <option key={grp} value={grp}>{grp}</option>
               ))}
             </select>
