@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../services/api';
 import { useTranslation } from 'react-i18next';
@@ -18,14 +18,47 @@ const COUNTRY_CODES = [
 // ── Password strength rules (mirrors Django's AUTH_PASSWORD_VALIDATORS) ────────
 const COMMON_PASSWORDS = ['password', '12345678', '123456789', 'qwerty123', 'iloveyou', 'admin123', 'letmein', 'welcome1', 'monkey123'];
 
+// Same test as Django's UserAttributeSimilarityValidator (max_similarity 0.7, quick_ratio on
+// the username and each of its parts), so the form catches it before the server rejects it.
+const MAX_SIMILARITY = 0.7;
+
+function quickRatio(a: string, b: string): number {
+  const counts = new Map<string, number>();
+  for (const ch of b) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let matches = 0;
+  for (const ch of a) {
+    const left = counts.get(ch) ?? 0;
+    if (left > 0) { matches += 1; counts.set(ch, left - 1); }
+  }
+  const total = a.length + b.length;
+  return total ? (2 * matches) / total : 1;
+}
+
+function isTooSimilarToUsername(password: string, username: string): boolean {
+  if (!password || !username) return false;
+  const pwd = password.toLowerCase();
+  const value = username.toLowerCase();
+  const parts = [...value.split(/[^\p{L}\p{N}_]+/u), value].filter(Boolean);
+  return parts.some(part => {
+    // Django skips parts that are very short compared with the password.
+    if (pwd.length >= 10 * part.length && part.length < (MAX_SIMILARITY / 2) * pwd.length) return false;
+    return quickRatio(pwd, part) >= MAX_SIMILARITY;
+  });
+}
+
 function validatePassword(password: string, username: string): string | null {
   if (!password || password.length < 8) return 'Password must be at least 8 characters. / پاس ورڈ کم از کم 8 حروف کا ہونا چاہیے۔';
   if (/^\d+$/.test(password)) return 'Password cannot be entirely numeric. / پاس ورڈ صرف نمبروں پر مشتمل نہیں ہو سکتا۔';
-  if (username && password.toLowerCase().includes(username.toLowerCase()) && username.length >= 4)
-    return 'Password is too similar to your username. / پاس ورڈ یوزر نیم سے بہت ملتا جلتا ہے۔';
+  if (isTooSimilarToUsername(password, username))
+    return 'Password is too similar to your username. Choose something different. / پاس ورڈ یوزر نیم سے بہت ملتا جلتا ہے، کچھ مختلف منتخب کریں۔';
   if (COMMON_PASSWORDS.includes(password.toLowerCase())) return 'Password is too common. / پاس ورڈ بہت عام ہے۔';
   return null;
 }
+
+// Usernames may only contain letters, numbers and @ . + - _ (Django's username rule).
+// Turn spaces into "_" and drop anything else as the person types, e.g. "Ali Khan" -> "Ali_Khan".
+const USERNAME_ALLOWED = /^[\p{L}\p{N}_@.+-]+$/u;
+const cleanUsername = (raw: string) => raw.replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_@.+-]/gu, '').slice(0, 150);
 
 // ── Field-level bilingual label helper ────────────────────────────────────────
 const BiLabel: React.FC<{ en: string; ur: string; htmlFor?: string }> = ({ en, ur, htmlFor }) => (
@@ -34,28 +67,96 @@ const BiLabel: React.FC<{ en: string; ur: string; htmlFor?: string }> = ({ en, u
   </label>
 );
 
+// ── Saved sign-up draft ───────────────────────────────────────────────────────
+// Most sign-ups happen in Facebook's in-app browser, which often reloads the page
+// while the person is in their email app fetching the code. The draft (never the
+// passwords) lets them pick up where they left off instead of starting over and
+// requesting yet another code.
+const DRAFT_KEY = 'psy_register_draft';
+const DRAFT_MAX_AGE_MS = 60 * 60 * 1000;
+const CODE_VALID_MS = 10 * 60 * 1000;   // matches EmailVerificationOTP.is_valid on the server
+const RESEND_COOLDOWN_MS = 60 * 1000;
+
+interface RegisterDraft {
+  savedAt: number;
+  fields: Record<string, string | boolean>;
+  countryCode: string;
+  rawPhone: string;
+  otpSentTo: string;
+  otpSentAt: number;
+}
+
+const loadDraft = (): RegisterDraft | null => {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const draft = JSON.parse(raw) as RegisterDraft;
+    if (!draft?.savedAt || Date.now() - draft.savedAt > DRAFT_MAX_AGE_MS) {
+      localStorage.removeItem(DRAFT_KEY);
+      return null;
+    }
+    return draft;
+  } catch {
+    return null;
+  }
+};
+
+const clearDraft = () => {
+  try { localStorage.removeItem(DRAFT_KEY); } catch { /* storage unavailable */ }
+};
+
+// ── Server messages in English + Urdu ─────────────────────────────────────────
+// The API answers in English; show the common sign-up errors in both languages.
+const SERVER_MESSAGE_UR: Record<string, string> = {
+  'A user with that username already exists.': 'یہ یوزر نیم پہلے سے استعمال میں ہے، کوئی اور منتخب کریں۔',
+  'This username is already taken.': 'یہ یوزر نیم پہلے سے استعمال میں ہے، کوئی اور منتخب کریں۔',
+  'Enter a valid username. This value may contain only letters, numbers, and @/./+/-/_ characters.':
+    'صرف حروف، نمبر اور _ استعمال کریں (خالی جگہ نہیں)۔',
+  'user with this email already exists.': 'اس ای میل سے اکاؤنٹ پہلے سے موجود ہے۔ لاگ ان کریں۔',
+  'A user with this email already exists.': 'اس ای میل سے اکاؤنٹ پہلے سے موجود ہے۔ لاگ ان کریں۔',
+  'User with this email already exists.': 'اس ای میل سے اکاؤنٹ پہلے سے موجود ہے۔ لاگ ان کریں۔',
+  'A user with this WhatsApp number already exists.': 'یہ واٹس ایپ نمبر پہلے سے رجسٹرڈ ہے۔',
+  'Invalid verification code.': 'تصدیقی کوڈ درست نہیں۔ ای میل میں موجود کوڈ دوبارہ دیکھیں۔',
+  'Verification code has expired.': 'تصدیقی کوڈ کی میعاد ختم ہو گئی۔ نیا کوڈ منگوائیں۔',
+  'The password is too similar to the username.': 'پاس ورڈ یوزر نیم سے بہت ملتا جلتا ہے، کچھ مختلف منتخب کریں۔',
+  'This password is too common.': 'پاس ورڈ بہت عام ہے۔',
+  'This password is entirely numeric.': 'پاس ورڈ صرف نمبروں پر مشتمل نہیں ہو سکتا۔',
+  'Age must be between 15 and 80 years old.': 'عمر 15 سے 80 سال کے درمیان ہونی چاہیے۔',
+};
+const bilingual = (msg: string) => (SERVER_MESSAGE_UR[msg] ? `${msg} / ${SERVER_MESSAGE_UR[msg]}` : msg);
+
 // ── Inline field error ─────────────────────────────────────────────────────────
 const FieldError: React.FC<{ msg?: string }> = ({ msg }) =>
   msg ? <p className="text-xs text-red-600 mt-1 flex items-center gap-1"><AlertCircle className="w-3 h-3 shrink-0" />{msg}</p> : null;
 
 const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
-  const [formData, setFormData] = useState({
+  const [initialDraft] = useState(loadDraft);
+  const [formData, setFormData] = useState(() => ({
     username: '',
     full_name: '',
     email: '',
     whatsapp_number: '+92',
-    password: '',
-    confirm_password: '',
     date_of_birth: '',
     consent_agreed: false,
     consent_version: '1.0',
-    otp: '',
     email_consent: false,
+    ...(initialDraft?.fields ?? {}),
+    // Passwords and the code are never saved; they always start empty.
+    password: '',
+    confirm_password: '',
+    otp: '',
+  }) as {
+    username: string; full_name: string; email: string; whatsapp_number: string;
+    password: string; confirm_password: string; date_of_birth: string;
+    consent_agreed: boolean; consent_version: string; otp: string; email_consent: boolean;
   });
 
-  const [countryCode, setCountryCode] = useState('+92');
-  const [rawPhone, setRawPhone] = useState('');
+  const [countryCode, setCountryCode] = useState(initialDraft?.countryCode ?? '+92');
+  const [rawPhone, setRawPhone] = useState(initialDraft?.rawPhone ?? '');
+  const [otpSentTo, setOtpSentTo] = useState(initialDraft?.otpSentTo ?? '');
+  const [otpSentAt, setOtpSentAt] = useState(initialDraft?.otpSentAt ?? 0);
+  const [now, setNow] = useState(Date.now());
 
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(false);
@@ -66,11 +167,32 @@ const RegisterPage: React.FC = () => {
   const [showConsentModal, setShowConsentModal] = useState(false);
   const { t } = useTranslation();
 
+  const codeStillValid = !!otpSentTo
+    && otpSentTo.toLowerCase() === formData.email.trim().toLowerCase()
+    && now - otpSentAt < CODE_VALID_MS;
+  const resendInSeconds = Math.max(0, Math.ceil((otpSentAt + RESEND_COOLDOWN_MS - now) / 1000));
+  const resumed = !!initialDraft?.otpSentTo && Date.now() - (initialDraft?.otpSentAt ?? 0) < CODE_VALID_MS;
+
+  // Tick once a second while the resend countdown runs.
+  useEffect(() => {
+    if (resendInSeconds <= 0) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendInSeconds, now]);
+
+  // Save the draft (without passwords or code) whenever it changes.
+  useEffect(() => {
+    if (success) return;
+    const { password: _p, confirm_password: _c, otp: _o, ...fields } = formData;
+    const draft: RegisterDraft = { savedAt: Date.now(), fields, countryCode, rawPhone, otpSentTo, otpSentAt };
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch { /* storage unavailable */ }
+  }, [formData, countryCode, rawPhone, otpSentTo, otpSentAt, success]);
+
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const { name, value, type, checked } = e.target;
     setFormData(prev => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value,
+      [name]: type === 'checkbox' ? checked : name === 'username' ? cleanUsername(value) : value,
     }));
     if (errors[name]) {
       const newErrors = { ...errors };
@@ -96,6 +218,8 @@ const RegisterPage: React.FC = () => {
   const validateForm = (): Record<string, string[]> => {
     const errs: Record<string, string[]> = {};
     if (!formData.username.trim()) errs.username = ['Username is required. / یوزر نیم درج کریں۔'];
+    else if (!USERNAME_ALLOWED.test(formData.username))
+      errs.username = ['Use only letters, numbers and _ (no spaces). / صرف حروف، نمبر اور _ استعمال کریں (خالی جگہ نہیں)۔'];
     if (!formData.full_name.trim()) errs.full_name = ['Full name is required. / پورا نام درج کریں۔'];
     if (!formData.email.trim()) errs.email = ['Email is required. / ای میل درج کریں۔'];
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) errs.email = ['Enter a valid email address. / درست ای میل درج کریں۔'];
@@ -120,6 +244,7 @@ const RegisterPage: React.FC = () => {
   };
 
   const handleSendOTP = async (isResend: boolean = false) => {
+    if (isResend && resendInSeconds > 0) return;
     if (isResend) { setResending(true); } else { setLoading(true); }
     setErrors({});
     setOtpMessage('');
@@ -132,11 +257,23 @@ const RegisterPage: React.FC = () => {
         setResending(false);
         return;
       }
+      // A code for this email is still valid: go straight to entering it instead of
+      // sending another one (e.g. after "Edit details" or coming back to the page).
+      if (codeStillValid) {
+        setPhase('otp');
+        setOtpMessage(`We already sent a code to ${formData.email}. / ہم یہ کوڈ پہلے ہی بھیج چکے ہیں۔`);
+        setLoading(false);
+        return;
+      }
     }
 
     try {
       const response = await api.post('/auth/send-otp/', isResend ? { email: formData.email } : formData);
       if (response.status === 200) {
+        const sentAt = Date.now();
+        setOtpSentTo(formData.email.trim());
+        setOtpSentAt(sentAt);
+        setNow(sentAt);
         setPhase('otp');
         setOtpMessage(isResend
           ? 'A new code has been sent. / نیا کوڈ بھیج دیا گیا ہے۔'
@@ -150,9 +287,11 @@ const RegisterPage: React.FC = () => {
         } else if (typeof data === 'object') {
           const normalized: Record<string, string[]> = {};
           for (const [key, val] of Object.entries(data)) {
-            normalized[key] = Array.isArray(val) ? val.map(String) : [String(val)];
+            normalized[key] = (Array.isArray(val) ? val.map(String) : [String(val)]).map(bilingual);
           }
-          setErrors(normalized);
+          // On the code screen the email field is hidden, so show errors (e.g. the
+          // "too many codes" limit) in the banner instead.
+          setErrors(isResend ? { non_field_errors: Object.values(normalized).flat() } : normalized);
         }
       } else {
         setErrors({ non_field_errors: ['Failed to send verification code. Please try again. / تصدیقی کوڈ بھیجنے میں ناکامی۔'] });
@@ -193,6 +332,7 @@ const RegisterPage: React.FC = () => {
           }
         } catch { /* never let tracking break signup */ }
 
+        clearDraft();
         setSuccess(true);
         setTimeout(() => navigate('/login', { state: { message: 'Account created successfully. Please log in.', registered: true, username: formData.username, userId } }), 2000);
       }
@@ -205,9 +345,14 @@ const RegisterPage: React.FC = () => {
         } else if (typeof data === 'object' && !Array.isArray(data)) {
           const normalized: Record<string, string[]> = {};
           for (const [key, val] of Object.entries(data)) {
-            normalized[key] = Array.isArray(val) ? val.map(String) : [String(val)];
+            normalized[key] = (Array.isArray(val) ? val.map(String) : [String(val)]).map(bilingual);
           }
           setErrors(normalized);
+          // Errors on the details fields (e.g. username taken) are invisible on the code
+          // screen, so go back to the details form to show them.
+          if (Object.keys(normalized).some(k => k !== 'otp' && k !== 'non_field_errors')) {
+            setPhase('details');
+          }
         } else {
           setErrors({ non_field_errors: [String(data)] });
         }
@@ -252,6 +397,14 @@ const RegisterPage: React.FC = () => {
             </div>
           )}
 
+          {resumed && phase === 'details' && codeStillValid && (
+            <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100 text-xs text-emerald-800 leading-relaxed">
+              Welcome back! We kept your details. Re-enter your password and press Continue, then type the code we
+              sent to <strong>{formData.email}</strong>. You don't need a new code.
+              <span className="font-urdu block mt-1">خوش آمدید! آپ کی معلومات محفوظ ہیں۔ اپنا پاس ورڈ دوبارہ درج کریں اور آگے بڑھیں، پھر ای میل پر بھیجا گیا کوڈ درج کریں۔ نئے کوڈ کی ضرورت نہیں۔</span>
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             {phase === 'details' ? (
               <>
@@ -268,8 +421,16 @@ const RegisterPage: React.FC = () => {
                         className={`input-minimal !ps-10 ${errors.username ? 'border-red-400 border-2 ring-0' : ''}`}
                         value={formData.username}
                         onChange={handleChange}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                       />
                     </div>
+                    {!errors.username && (
+                      <p className="text-xs text-zinc-400">
+                        Letters, numbers and _ only. Spaces become _. / صرف حروف، نمبر اور _ ، خالی جگہ _ بن جائے گی۔
+                      </p>
+                    )}
                     <FieldError msg={errors.username?.[0]} />
                   </div>
 
@@ -469,6 +630,11 @@ const RegisterPage: React.FC = () => {
                   />
                   <FieldError msg={errors.otp?.[0]} />
                   {otpMessage && <p className="text-xs text-emerald-600 font-medium italic mt-1">{otpMessage}</p>}
+                  <p className="text-xs text-zinc-500 mt-2 leading-relaxed">
+                    Can't find it? It can take a minute to arrive. Check your <strong>Spam</strong> and <strong>Promotions</strong> folders.
+                    Any code we sent you in the last 10 minutes works.
+                    <span className="font-urdu block mt-1">کوڈ نہیں ملا؟ آنے میں ایک منٹ لگ سکتا ہے۔ اپنا اسپام اور پروموشنز فولڈر دیکھیں۔ پچھلے 10 منٹ میں بھیجا گیا کوئی بھی کوڈ کام کرے گا۔</span>
+                  </p>
                 </div>
 
                 <div className="flex justify-between items-center gap-4 mt-4">
@@ -483,11 +649,13 @@ const RegisterPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleSendOTP(true)}
-                    disabled={resending}
-                    className="flex-1 py-2.5 px-4 bg-white hover:bg-zinc-50 border border-zinc-200 text-zinc-700 hover:text-zinc-900 font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer shadow-sm"
+                    disabled={resending || resendInSeconds > 0}
+                    className="flex-1 py-2.5 px-4 bg-white hover:bg-zinc-50 border border-zinc-200 text-zinc-700 hover:text-zinc-900 font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-sm"
                   >
                     {resending ? <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                    Resend <span className="font-urdu font-normal">/ دوبارہ بھیجیں</span>
+                    {resendInSeconds > 0
+                      ? <>Resend in {resendInSeconds}s <span className="font-urdu font-normal">/ {resendInSeconds} سیکنڈ</span></>
+                      : <>Resend <span className="font-urdu font-normal">/ دوبارہ بھیجیں</span></>}
                   </button>
                 </div>
               </div>
