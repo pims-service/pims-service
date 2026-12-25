@@ -21,6 +21,7 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
 
     triggered = False
     reasons = []
+    short_reasons = []  # plain labels sent to the Make safety webhook
 
     # 1. PHQ-9 Item 9 >= 1  (order 33 after section-header insertion)
     item_9_response = Response.objects.filter(
@@ -40,6 +41,7 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
         if val >= 1:
             triggered = True
             reasons.append(f"PHQ-9 Item 9 with score {val} (Suicidal Ideation/Self-Harm)")
+            short_reasons.append("PHQ-9 item 9")
 
     # 2. SIDAS Item 3 > 0 (closeness to attempt, order 80 after section-header insertion)
     sidas_3_response = Response.objects.filter(
@@ -51,12 +53,14 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
         if val_sidas_3 > 0:
             triggered = True
             reasons.append(f"SIDAS Item 3 with score {val_sidas_3} (Closeness to suicide attempt)")
+            short_reasons.append("SIDAS item 3")
 
     # 3. SIDAS Total >= 21
     sidas_total = response_set.scores.get('SIDAS_TOTAL')
     if sidas_total is not None and sidas_total >= 21:
         triggered = True
         reasons.append(f"SIDAS Total with score {sidas_total} (High suicide risk)")
+        short_reasons.append("SIDAS total")
 
     if triggered:
         if not response_set.suicide_risk_triggered:
@@ -68,6 +72,32 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
         from django.db import transaction
         from notifications.tasks import send_notification
 
+        # 0. Safety webhook to Make (emails the participant the helpline message).
+        # Every flag, regardless of consent/unsubscribe/screen-out. The conditional
+        # update claims the response set exactly once, so repeated draft saves and
+        # concurrent requests can't send it twice.
+        queued_at = timezone.now()
+        claimed = ResponseSet.objects.filter(
+            pk=response_set.pk, safety_webhook_queued_at__isnull=True
+        ).update(safety_webhook_queued_at=queued_at)
+        # Keep the in-memory instance in step with the DB: a later full .save() of a
+        # stale instance would otherwise write NULL back and allow a second send.
+        if claimed:
+            response_set.safety_webhook_queued_at = queued_at
+        elif response_set.safety_webhook_queued_at is None:
+            response_set.safety_webhook_queued_at, response_set.safety_webhook_sent_at = (
+                ResponseSet.objects.filter(pk=response_set.pk)
+                .values_list('safety_webhook_queued_at', 'safety_webhook_sent_at').first()
+            )
+        if claimed:
+            from .safety_webhook import payload_for_user
+            from .tasks import send_safety_webhook_task
+            webhook_payload = payload_for_user(user, ", ".join(short_reasons))
+            transaction.on_commit(
+                lambda p=webhook_payload, rs_id=str(response_set.pk):
+                    send_safety_webhook_task.delay(p, [rs_id])
+            )
+
         # 1. Notify admins (only once per response set)
         admin_cache_key = f"risk_admin_alerted_{response_set.id}"
         if not cache.get(admin_cache_key):
@@ -78,24 +108,29 @@ def check_and_trigger_risk_protocol(response_set, *, notify_participant=True):
                 user.username, user.id, user.email, reasons_str
             )
             
-            # Notify admins
+            # Notify admins: an in-app notification per staff account, and one email to the
+            # team inbox (SUPPORT_ADMIN_EMAIL). Staff accounts' own addresses may not be
+            # monitored mailboxes, so the alert email never goes to them.
+            alert_message = (
+                f"CRITICAL SAFETY ALERT: Participant '{user.username}' (ID: {user.id}) "
+                f"has triggered suicidal risk protocols. Reasons: {reasons_str}. "
+                f"Immediate clinical follow-up required."
+            )
             User = get_user_model()
-            admins = User.objects.filter(is_staff=True)
-            for admin in admins:
-                admin_notif = Notification.objects.create(
+            admin_notif_ids = [
+                Notification.objects.create(
                     user=admin,
                     n_type='email',
-                    message=(
-                        f"CRITICAL SAFETY ALERT: Participant '{user.username}' (ID: {user.id}) "
-                        f"has triggered suicidal risk protocols. Reasons: {reasons_str}. "
-                        f"Immediate clinical follow-up required."
-                    ),
+                    message=alert_message,
                     scheduled_time=timezone.now(),
                     status='pending'
-                )
-                transaction.on_commit(
-                    lambda admin_notif_id=admin_notif.id: send_notification.delay(admin_notif_id)
-                )
+                ).id
+                for admin in User.objects.filter(is_staff=True)
+            ]
+            from emails.tasks import send_safety_alert_admin_email_task
+            transaction.on_commit(
+                lambda: send_safety_alert_admin_email_task.delay(alert_message, admin_notif_ids)
+            )
 
             from .tasks import refresh_suicide_risk_admin_cache_task
             transaction.on_commit(lambda: refresh_suicide_risk_admin_cache_task.delay())
@@ -278,7 +313,7 @@ class ResponseSetSubmitSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         from django.db import transaction
         from django.utils import timezone
-        from groups.services import assign_user_to_group
+        from groups.services import try_assign_user_to_group
 
         responses_data = validated_data.pop('responses_data')
         
@@ -332,13 +367,18 @@ class ResponseSetSubmitSerializer(serializers.ModelSerializer):
                     user.save(update_fields=['is_disqualified', 'disqualification_reason'])
                     socio_disqualified = True
                 else:
-                    assign_user_to_group(user)
+                    # Never fail the submission when all groups are full: the user stays
+                    # unassigned and is picked up later (groups.tasks.assign_unassigned_participants).
+                    try_assign_user_to_group(user)
                     user.has_completed_sociodemographic = True
                     user.save(update_fields=['has_completed_sociodemographic'])
 
             # 4.5. Set onboarding_completed_at when SIGNUP milestone of PSYCHOMETRIC questionnaire is completed
             is_new_onboarding = False
             if instance.milestone == 'SIGNUP' and instance.questionnaire.assessment_type == 'PSYCHOMETRIC':
+                # Retry assignment for anyone left unassigned at the screener.
+                if user.group_id is None and not user.is_disqualified:
+                    try_assign_user_to_group(user)
                 is_new_onboarding = user.onboarding_completed_at is None
                 user.onboarding_completed_at = timezone.now()
                 user.save(update_fields=['onboarding_completed_at'])
@@ -394,10 +434,10 @@ class ResponseSetSubmitSerializer(serializers.ModelSerializer):
                     )
                 )
 
-            # Trigger PERMA snapshot report for 3_MONTHS and 1_YEAR milestones
+            # Trigger PERMA snapshot report for 1_MONTH, 3_MONTHS, and 1_YEAR milestones
             if (
                 instance.questionnaire.assessment_type == 'PSYCHOMETRIC'
-                and instance.milestone in ('3_MONTHS', '1_YEAR')
+                and instance.milestone in ('1_MONTH', '3_MONTHS', '1_YEAR')
             ):
                 from questionnaires.tasks import send_perma_snapshot_report_task
                 transaction.on_commit(

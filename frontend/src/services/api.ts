@@ -6,6 +6,40 @@ const api = axios.create({
   baseURL: API_URL,
 });
 
+export interface PageData<T = any> {
+  results: T[];
+  count: number;
+  next: string | null;
+  previous: string | null;
+}
+
+/**
+ * Read a paginated DRF response. The response interceptor below unwraps
+ * `{count, next, previous, results}` into a bare array and hides the metadata
+ * on `_pagination`, so paged screens must read it from there (reading
+ * `data.count` / `data.next` on the array gives undefined and breaks paging).
+ */
+export function readPage<T = any>(data: any): PageData<T> {
+  if (Array.isArray(data)) {
+    const meta = (data as any)._pagination;
+    return {
+      results: data,
+      count: meta?.count ?? data.length,
+      next: meta?.next ?? null,
+      previous: meta?.previous ?? null,
+    };
+  }
+  if (data && typeof data === 'object' && Array.isArray(data.results)) {
+    return {
+      results: data.results,
+      count: data.count ?? data.results.length,
+      next: data.next ?? null,
+      previous: data.previous ?? null,
+    };
+  }
+  return { results: [], count: 0, next: null, previous: null };
+}
+
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('access_token');
   if (token) {
@@ -62,6 +96,19 @@ api.interceptors.response.use(
   }
 );
 
+export interface ResultsFilters {
+  search?: string;
+  group?: string;
+}
+
+/** Only send filters that are set ('All' means no group filter). */
+function resultsFilterParams(filters: ResultsFilters) {
+  const params: Record<string, string> = {};
+  if (filters.search) params.search = filters.search;
+  if (filters.group && filters.group !== 'All') params.group = filters.group;
+  return params;
+}
+
 export const groupsApi = {
   list: () => api.get('/groups/'),
   getDetail: (groupId: number) => api.get(`/groups/${groupId}/`),
@@ -85,17 +132,23 @@ export const questionnairesApi = {
   // Administrative Operations
   getAnalyticsSummary: () => api.get('/questionnaires/analytics/all/'),
 
-  getAdminT0Responses: (page: number = 1) => api.get(`/questionnaires/t0-results/?page=${page}`),
+  getAdminT0Responses: (page: number = 1, filters: ResultsFilters = {}) =>
+    api.get('/questionnaires/t0-results/', { params: { page, ...resultsFilterParams(filters) } }),
   getAdminT0Detail: (id: string) => api.get(`/questionnaires/t0-results/${id}/`),
-  getAdminT1Responses: (page: number = 1) => api.get(`/questionnaires/t1-results/?page=${page}`),
+  getAdminT1Responses: (page: number = 1, filters: ResultsFilters = {}) =>
+    api.get('/questionnaires/t1-results/', { params: { page, ...resultsFilterParams(filters) } }),
   getAdminT1Detail: (id: string) => api.get(`/questionnaires/t1-results/${id}/`),
-  getAdminTFirstMonthResponses: (page: number = 1) => api.get(`/questionnaires/t-first-month-results/?page=${page}`),
+  getAdminTFirstMonthResponses: (page: number = 1, filters: ResultsFilters = {}) =>
+    api.get('/questionnaires/t-first-month-results/', { params: { page, ...resultsFilterParams(filters) } }),
   getAdminTFirstMonthDetail: (id: string) => api.get(`/questionnaires/t-first-month-results/${id}/`),
-  getAdminT2Responses: (page: number = 1) => api.get(`/questionnaires/t2-results/?page=${page}`),
+  getAdminT2Responses: (page: number = 1, filters: ResultsFilters = {}) =>
+    api.get('/questionnaires/t2-results/', { params: { page, ...resultsFilterParams(filters) } }),
   getAdminT2Detail: (id: string) => api.get(`/questionnaires/t2-results/${id}/`),
-  getAdminT3Responses: (page: number = 1) => api.get(`/questionnaires/t3-results/?page=${page}`),
+  getAdminT3Responses: (page: number = 1, filters: ResultsFilters = {}) =>
+    api.get('/questionnaires/t3-results/', { params: { page, ...resultsFilterParams(filters) } }),
   getAdminT3Detail: (id: string) => api.get(`/questionnaires/t3-results/${id}/`),
-  getAdminT4Responses: (page: number = 1) => api.get(`/questionnaires/t4-results/?page=${page}`),
+  getAdminT4Responses: (page: number = 1, filters: ResultsFilters = {}) =>
+    api.get('/questionnaires/t4-results/', { params: { page, ...resultsFilterParams(filters) } }),
   getAdminT4Detail: (id: string) => api.get(`/questionnaires/t4-results/${id}/`),
   getDashboardAnalytics: () => api.get('/admin/tools/dashboard-analytics/'),
 

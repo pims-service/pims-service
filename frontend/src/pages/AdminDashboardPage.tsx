@@ -120,7 +120,7 @@ const AdminDashboardPage: React.FC = () => {
         <div className="border border-zinc-200 rounded-xl p-5 text-center bg-white hover:shadow-md transition-shadow">
           <TrendingUp className="mx-auto mb-2 text-zinc-500" size={22} />
           <div className="text-2xl font-bold text-zinc-800">{data.active_rate_percentage}%</div>
-          <div className="text-zinc-500 text-xs font-medium uppercase tracking-wider mt-1">Growth Rate</div>
+          <div className="text-zinc-500 text-xs font-medium uppercase tracking-wider mt-1">Active (last 7 days)</div>
         </div>
         <div className="border border-zinc-200 rounded-xl p-5 text-center bg-zinc-800 text-white">
           <div className="text-xl font-bold mb-1">{data.current_phase_name}</div>

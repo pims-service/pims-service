@@ -15,6 +15,8 @@ class UserSerializer(serializers.ModelSerializer):
     due_milestone = serializers.CharField(source='get_due_milestone', read_only=True)
     current_experiment_day = serializers.IntegerField(read_only=True, allow_null=True)
     current_activity_wave = serializers.CharField(read_only=True, allow_null=True)
+    # Profile toggle for manual (admin) study emails; writes go through User.set_email_consent.
+    receive_study_emails = serializers.BooleanField(source='accepts_manual_emails', required=False)
 
     class Meta:
         model = User
@@ -27,6 +29,7 @@ class UserSerializer(serializers.ModelSerializer):
             'current_experiment_day', 'current_activity_wave',
             'has_consecutive_misses', 'consecutive_misses_message',
             'has_two_consecutive_missed_waves', 'is_disqualified',
+            'receive_study_emails',
         )
         read_only_fields = (
             'created_at', 'role', 'group',
@@ -35,6 +38,12 @@ class UserSerializer(serializers.ModelSerializer):
             'has_consecutive_misses',
             'consecutive_misses_message', 'has_two_consecutive_missed_waves', 'is_disqualified',
         )
+
+    def update(self, instance, validated_data):
+        receive = validated_data.pop('accepts_manual_emails', None)
+        if receive is not None and receive != instance.accepts_manual_emails:
+            instance.set_email_consent(receive)
+        return super().update(instance, validated_data)
 
 class SignupSerializer(serializers.ModelSerializer):
     """
@@ -45,6 +54,8 @@ class SignupSerializer(serializers.ModelSerializer):
     consent_agreed = serializers.BooleanField(write_only=True, required=True)
     consent_version = serializers.CharField(write_only=True, required=True)
     otp = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=6)
+    # Optional "I agree to receive emails about this study." checkbox (unticked by default).
+    email_consent = serializers.BooleanField(write_only=True, required=False, default=False)
 
     group = serializers.PrimaryKeyRelatedField(read_only=True)
     group_name = serializers.ReadOnlyField(source='group.name')
@@ -52,9 +63,9 @@ class SignupSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = (
-            'username', 'full_name', 'email', 'password', 
+            'id', 'username', 'full_name', 'email', 'password',
             'confirm_password', 'whatsapp_number', 'date_of_birth',
-            'consent_agreed', 'consent_version', 'otp',
+            'consent_agreed', 'consent_version', 'otp', 'email_consent',
             'group', 'group_name',
         )
 
@@ -105,12 +116,15 @@ class SignupSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"otp": "OTP verification code is required."})
 
             from .models import EmailVerificationOTP
+            # Accept any unused code sent to this address, not only the newest: people
+            # often press "Resend" and then type the code from the first email to arrive.
             otp_record = EmailVerificationOTP.objects.filter(
-                email=email,
+                email__iexact=email,
+                otp=otp.strip(),
                 is_verified=False
             ).order_by('-created_at').first()
 
-            if not otp_record or otp_record.otp != otp:
+            if not otp_record:
                 raise serializers.ValidationError({"otp": "Invalid verification code."})
 
             if not otp_record.is_valid():
@@ -133,13 +147,14 @@ class SignupSerializer(serializers.ModelSerializer):
         consent_agreed = validated_data.pop('consent_agreed')
         consent_version = validated_data.pop('consent_version')
         otp = validated_data.pop('otp', None)
-        
-        # Mark OTP as verified
+        email_consent = validated_data.pop('email_consent', False)
+
+        # Mark every outstanding code for this address as used, so none can be reused.
         if otp:
             from .models import EmailVerificationOTP
             EmailVerificationOTP.objects.filter(
-                email=validated_data['email'],
-                otp=otp
+                email__iexact=validated_data['email'],
+                is_verified=False
             ).update(is_verified=True)
         
         # Ensure default Role (Participant) exists
@@ -157,6 +172,8 @@ class SignupSerializer(serializers.ModelSerializer):
             whatsapp_number=validated_data.get('whatsapp_number', ''),
             date_of_birth=validated_data.get('date_of_birth'),
             role=role,
+            email_consent=email_consent,
+            email_consent_at=timezone.now() if email_consent else None,
         )
         
         # Create consent record
@@ -168,6 +185,36 @@ class SignupSerializer(serializers.ModelSerializer):
         )
         
         return user
+
+def auth_user_payload(user):
+    """User info returned with JWT tokens (login, and auto-login after sign-up)."""
+    dob = user.date_of_birth
+    if dob:
+        from datetime import date, datetime
+        dob_str = dob.strftime('%Y-%m-%d') if isinstance(dob, (date, datetime)) else str(dob)
+    else:
+        dob_str = None
+    return {
+        'id': user.pk,
+        'username': user.username,
+        'email': user.email,
+        'full_name': user.full_name,
+        'date_of_birth': dob_str,
+        'role': user.role.name if user.role else 'Participant',
+        'has_completed_sociodemographic': user.has_completed_sociodemographic,
+        'has_completed_posttest': user.has_completed_posttest,
+        'is_posttest_due': user.is_posttest_due,
+        'due_milestone': user.get_due_milestone,
+        'is_disqualified': user.is_disqualified,
+    }
+
+
+def tokens_for_user(user):
+    """Same token pair the login endpoint issues."""
+    from rest_framework_simplejwt.tokens import RefreshToken
+    refresh = RefreshToken.for_user(user)
+    return {'refresh': str(refresh), 'access': str(refresh.access_token), 'user': auth_user_payload(user)}
+
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
@@ -182,31 +229,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         data = super().validate(attrs)
         
-        # Safely handle date_of_birth if it's already a string or datetime
-        dob = self.user.date_of_birth
-        if dob:
-            from datetime import date, datetime
-            if isinstance(dob, (date, datetime)):
-                dob_str = dob.strftime('%Y-%m-%d')
-            else:
-                dob_str = str(dob)
-        else:
-            dob_str = None
-            
-        data['user'] = {
-            'id': self.user.pk,
-            'username': self.user.username,
-            'email': self.user.email,
-            'full_name': self.user.full_name,
-            'date_of_birth': dob_str,
-            'role': self.user.role.name if self.user.role else 'Participant',
-            'has_completed_sociodemographic': self.user.has_completed_sociodemographic,
-            'has_completed_posttest': self.user.has_completed_posttest,
-            'is_posttest_due': self.user.is_posttest_due,
-            'due_milestone': self.user.get_due_milestone,
-            'is_disqualified': self.user.is_disqualified,
-        }
-        
+        data['user'] = auth_user_payload(self.user)
         return data
 
 

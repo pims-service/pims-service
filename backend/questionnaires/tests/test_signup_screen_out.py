@@ -1,4 +1,5 @@
 import pytest
+from django.conf import settings
 from django.core import mail
 from django.urls import reverse
 from rest_framework import status
@@ -8,6 +9,15 @@ from notifications.models import Notification
 from questionnaires.models import Questionnaire, Question, Option, ResponseSet
 
 User = get_user_model()
+
+
+def _participant_mail():
+    """Emails to the participant (the team-inbox safety alert is counted separately)."""
+    return [m for m in mail.outbox if settings.SUPPORT_ADMIN_EMAIL not in m.to]
+
+
+def _team_alerts():
+    return [m for m in mail.outbox if settings.SUPPORT_ADMIN_EMAIL in m.to and 'SAFETY ALERT' in m.subject]
 
 
 @pytest.fixture
@@ -73,12 +83,14 @@ def test_signup_risk_sends_support_and_welcome_not_disqualified(fresh_client, fr
     assert fresh_user.is_disqualified is False
     assert fresh_user.onboarding_completed_at is not None
 
-    # Support email + welcome email + PERMA baseline report = 3
-    assert len(mail.outbox) == 3
-    subjects = [message.subject for message in mail.outbox]
+    # Participant: support email + welcome email + PERMA baseline report = 3
+    assert len(_participant_mail()) == 3
+    subjects = [message.subject for message in _participant_mail()]
     assert any('Support resources are available' in subject for subject in subjects)
     assert any('Welcome to Psycheversity' in subject for subject in subjects)
     assert any('baseline' in subject.lower() for subject in subjects)
+    # Team inbox: exactly one safety alert
+    assert len(_team_alerts()) == 1
     assert Notification.objects.filter(user=fresh_user, n_type='email').count() == 0
 
 
@@ -107,7 +119,9 @@ def test_signup_draft_risk_does_not_send_participant_email(fresh_client, fresh_u
         format='json',
     )
     assert response.status_code == status.HTTP_200_OK
-    assert len(mail.outbox) == 0
+    # Nothing to the participant on a draft, but the team is alerted straight away.
+    assert len(_participant_mail()) == 0
+    assert len(_team_alerts()) == 1
     assert Notification.objects.filter(user=fresh_user, n_type='email').count() == 0
 
     rs.refresh_from_db()
@@ -139,7 +153,8 @@ def test_signup_draft_to_submit_sends_participant_email(fresh_client, fresh_user
         format='json',
     )
     assert response.status_code == status.HTTP_200_OK
-    assert len(mail.outbox) == 0
+    assert len(_participant_mail()) == 0
+    assert len(_team_alerts()) == 1
 
     # 2. Submit the response set, which should now send the support email to the participant
     submit_url = reverse('response_set_submit', kwargs={'pk': rs.pk})
@@ -149,10 +164,12 @@ def test_signup_draft_to_submit_sends_participant_email(fresh_client, fresh_user
         format='json',
     )
     assert response.status_code == status.HTTP_200_OK
-    
-    # Support email + welcome email + PERMA baseline report = 3
-    assert len(mail.outbox) == 3
-    subjects = [message.subject for message in mail.outbox]
+
+    # Participant: support email + welcome email + PERMA baseline report = 3
+    assert len(_participant_mail()) == 3
+    subjects = [message.subject for message in _participant_mail()]
     assert any('Support resources are available' in subject for subject in subjects)
     assert any('Welcome to Psycheversity' in subject for subject in subjects)
     assert any('baseline' in subject.lower() for subject in subjects)
+    # The team was alerted once (on the draft), not again on submit.
+    assert len(_team_alerts()) == 1

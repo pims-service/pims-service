@@ -45,6 +45,8 @@ def send_daily_nudge_email_task(self, user_id: int, *, wave: str, phase: int, da
 
     if not user.email or user.is_disqualified or not user.is_active:
         return {'status': 'skipped', 'reason': 'ineligible'}
+    if not user.accepts_reminder_emails:
+        return {'status': 'skipped', 'reason': 'unsubscribed'}
 
     first_name = get_first_name(user)
     email_content = build_daily_nudge_email(
@@ -54,8 +56,10 @@ def send_daily_nudge_email_task(self, user_id: int, *, wave: str, phase: int, da
     )
 
     try:
+        from .connections import reminder_connection
         from .tasks import _send_participant_email
-        _send_participant_email(email_content, user.email)
+        # Daily reminder: the separate reminder account (see emails/connections.py).
+        _send_participant_email(email_content, user.email, connection=reminder_connection())
         cache.set(cache_key, True, timeout=86400)
         logger.info(
             'Sent daily nudge (phase %s day %s) to %s',
@@ -83,6 +87,8 @@ def send_phase_invite_email_task(self, user_id: int, invite_key: str):
 
     if not user.email or user.is_disqualified or not user.is_active:
         return {'status': 'skipped', 'reason': 'ineligible'}
+    if not user.accepts_reminder_emails:
+        return {'status': 'skipped', 'reason': 'unsubscribed'}
 
     first_name = get_first_name(user)
     email_content = build_phase_invite_email(first_name, invite_key)

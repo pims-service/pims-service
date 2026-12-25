@@ -4,7 +4,8 @@ import { MemoryRouter } from 'react-router-dom';
 import AdminT4ResultsPage from '../pages/AdminT4ResultsPage';
 import { questionnairesApi } from '../services/api';
 
-vi.mock('../services/api', () => ({
+vi.mock('../services/api', async (importOriginal) => ({
+  readPage: (await importOriginal<typeof import('../services/api')>()).readPage,
   questionnairesApi: {
     getAdminT4Responses: vi.fn(),
     getAdminT4Detail: vi.fn(),

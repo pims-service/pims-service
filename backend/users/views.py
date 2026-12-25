@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import User
 from .serializers import (
-    UserSerializer, SignupSerializer, CustomTokenObtainPairSerializer,
+    UserSerializer, SignupSerializer, CustomTokenObtainPairSerializer, tokens_for_user,
     ForgotPasswordRequestSerializer, ResetPasswordSerializer, VerifyResetOTPSerializer
 )
 from .delete_utils import get_self_delete_confirmation_phrase
@@ -13,6 +13,16 @@ class RegisterView(generics.CreateAPIView):
     queryset = User.objects.all()
     permission_classes = (permissions.AllowAny,)
     serializer_class = SignupSerializer
+
+    def create(self, request, *args, **kwargs):
+        # Log the new participant straight in (same tokens as /api/login/), so the
+        # frontend can skip the login page; people were dropping off there.
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        data = dict(serializer.data)
+        data.update(tokens_for_user(user))
+        return Response(data, status=status.HTTP_201_CREATED, headers=self.get_success_headers(serializer.data))
 
 class ProfileView(generics.RetrieveUpdateAPIView):
     serializer_class = UserSerializer
@@ -121,6 +131,47 @@ class AdminUserDeleteView(APIView):
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
 
+# Sign-up verification codes: limits per email address and per client IP (per hour).
+# The IP limit is generous because mobile carriers put many people behind one IP.
+OTP_MAX_PER_EMAIL_PER_HOUR = 5
+OTP_MAX_PER_IP_PER_HOUR = 20
+
+
+def _otp_rate_limit_response(request, email):
+    """Returns a 429 response when this email or IP has asked for too many codes, else None."""
+    from datetime import timedelta
+    from django.core.cache import cache
+    from django.utils import timezone
+    from .models import EmailVerificationOTP
+
+    too_many = Response(
+        {'email': [
+            'Too many codes requested. Please check your Spam / Promotions folder for the codes '
+            'already sent, or try again in an hour. / بہت زیادہ کوڈ مانگے گئے ہیں۔ براہِ کرم اپنے '
+            'اسپام / پروموشنز فولڈر میں بھیجے گئے کوڈ دیکھیں، یا ایک گھنٹے بعد دوبارہ کوشش کریں۔'
+        ]},
+        status=status.HTTP_429_TOO_MANY_REQUESTS,
+    )
+    recent = EmailVerificationOTP.objects.filter(
+        email__iexact=email, created_at__gte=timezone.now() - timedelta(hours=1)
+    ).count()
+    if recent >= OTP_MAX_PER_EMAIL_PER_HOUR:
+        return too_many
+
+    # nginx sets X-Real-IP to the connecting client (and overwrites any client-supplied value).
+    ip = request.META.get('HTTP_X_REAL_IP') or request.META.get('REMOTE_ADDR') or 'unknown'
+    key = f"otp_requests_ip_{ip}"
+    cache.add(key, 0, timeout=3600)
+    try:
+        count = cache.incr(key)
+    except ValueError:  # key expired between add and incr
+        cache.set(key, 1, timeout=3600)
+        count = 1
+    if count > OTP_MAX_PER_IP_PER_HOUR:
+        return too_many
+    return None
+
+
 class SendOTPView(generics.CreateAPIView):
     permission_classes = (permissions.AllowAny,)
     
@@ -144,8 +195,13 @@ class SendOTPView(generics.CreateAPIView):
         
         from .models import EmailVerificationOTP
         import secrets
+
+        limited = _otp_rate_limit_response(request, email)
+        if limited is not None:
+            return limited
+
         otp = str(secrets.randbelow(900000) + 100000)
-        
+
         # Save to DB
         EmailVerificationOTP.objects.create(email=email, otp=otp)
         

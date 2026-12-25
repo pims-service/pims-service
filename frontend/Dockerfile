@@ -4,7 +4,7 @@ FROM public.ecr.aws/docker/library/node:20-alpine AS builder
 WORKDIR /app
 
 # Install pnpm
-RUN npm install -g pnpm
+RUN npm install -g pnpm@8
 
 # Install dependencies
 COPY package*.json pnpm-lock.yaml* ./

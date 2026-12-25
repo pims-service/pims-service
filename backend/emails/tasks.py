@@ -21,6 +21,7 @@ def _send_participant_email(
     recipient: str,
     *,
     attachments: list[tuple[str, bytes, str]] | None = None,
+    connection=None,
 ) -> None:
     from django.core.mail import EmailMultiAlternatives
 
@@ -30,6 +31,7 @@ def _send_participant_email(
         from_email=settings.PARTICIPANT_EMAIL_FROM,
         to=[recipient],
         reply_to=[settings.PARTICIPANT_EMAIL_REPLY_TO],
+        connection=connection,
     )
     msg.attach_alternative(email_content['html_content'], 'text/html')
     for filename, content, mimetype in attachments or []:
@@ -232,6 +234,41 @@ def send_ticket_created_admin_email_task(self, ticket_id: int):
         if isinstance(exc, Retry):
             raise
         raise self.retry(exc=exc) from exc
+
+
+@shared_task(
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+)
+def send_safety_alert_admin_email_task(self, message: str, notification_ids: list[int] | None = None):
+    """
+    Emails a suicide-risk protocol alert to the team inbox (SUPPORT_ADMIN_EMAIL), once,
+    and marks the matching in-app admin notifications sent/failed.
+    """
+    from django.core.mail import EmailMultiAlternatives
+    from notifications.models import Notification
+
+    recipient = settings.SUPPORT_ADMIN_EMAIL
+    review_link = f"{settings.SITE_BASE_URL.rstrip('/')}/admin/safety-risk"
+    msg = EmailMultiAlternatives(
+        subject='[Psycheversity] CRITICAL SAFETY ALERT: immediate follow-up required',
+        body=f"{message}\n\nReview in the admin Safety Risk page: {review_link}",
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        to=[recipient],
+    )
+    notifications = Notification.objects.filter(pk__in=notification_ids or [])
+    try:
+        msg.send(fail_silently=False)
+    except Exception as exc:
+        logger.error('Error sending safety alert email to %s: %s', recipient, exc)
+        if self.request.retries < self.max_retries:
+            raise self.retry(exc=exc) from exc
+        notifications.update(status='failed')
+        raise
+    notifications.update(status='sent')
+    logger.info('Sent safety alert email to %s', recipient)
+    return {'status': 'sent', 'recipient': recipient}
 
 
 @shared_task(

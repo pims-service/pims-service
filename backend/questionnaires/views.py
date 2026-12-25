@@ -24,6 +24,31 @@ from .serializers import (
     ResponseSetSubmitSerializer
 )
 
+class AdminResultsFilterMixin:
+    """
+    Server-side filters for the admin results lists, so counts and paging reflect
+    the filter (filtering only the rows on the current page showed wrong totals).
+      ?search=  name, username or email contains (case-insensitive)
+      ?group=   group name, or "Unassigned" for participants without a group
+    """
+    def filter_results(self, qs):
+        from django.db.models import Q
+        search = (self.request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(user__full_name__icontains=search)
+                | Q(user__username__icontains=search)
+                | Q(user__email__icontains=search)
+            )
+        group = (self.request.query_params.get('group') or '').strip()
+        if group and group != 'All':
+            if group == 'Unassigned':
+                qs = qs.filter(user__group__isnull=True)
+            else:
+                qs = qs.filter(user__group__name=group)
+        return qs
+
+
 class QuestionnaireListView(generics.ListAPIView):
     queryset = Questionnaire.objects.filter(is_active=True).prefetch_related('questions__options')
     serializer_class = QuestionnaireSerializer
@@ -143,17 +168,51 @@ class ResponseSetSubmitView(generics.UpdateAPIView):
         # Users can only submit their own response sets
         return super().get_queryset().filter(user=self.request.user, status__in=['DRAFT', 'COMPLETED'])
 
+    @staticmethod
+    def _is_first_completed(instance, **filters):
+        """True when instance is completed, matches filters, and no other completed set does."""
+        return (
+            instance.status == 'COMPLETED'
+            and ResponseSet.objects.filter(pk=instance.pk, **filters).exists()
+            and not ResponseSet.objects.filter(
+                user_id=instance.user_id, status='COMPLETED', **filters
+            ).exclude(pk=instance.pk).exists()
+        )
+
+    def _with_marketing_signal(self, instance, data):
+        # Marketing signals (neutral, no personal data) for Meta pixel events. Computed from
+        # stored state, so a retried submit (reply lost in transit) reports the same answer as
+        # the original; the client dedupes each event with a once-per-user flag.
+        data = dict(data)
+        # ParticipantActive: first completed baseline (SIGNUP psychometric) assessment.
+        data['first_active_submission'] = self._is_first_completed(
+            instance, milestone='SIGNUP', questionnaire__assessment_type='PSYCHOMETRIC',
+        )
+        # EligibleSignup: passed the screener and finished the sociodemographic form.
+        user = type(instance.user).objects.only(
+            'has_completed_sociodemographic', 'is_disqualified'
+        ).get(pk=instance.user_id)
+        data['eligible_signup'] = bool(
+            user.has_completed_sociodemographic
+            and not user.is_disqualified
+            and self._is_first_completed(instance, questionnaire__assessment_type='SOCIODEMOGRAPHIC')
+        )
+        # Completed7Day: the 7-day check (7_DAYS milestone) is completed.
+        data['completed_7day'] = self._is_first_completed(instance, milestone='7_DAYS')
+        data['user_id'] = instance.user_id
+        return data
+
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
         instance = self.get_object()
         if instance.status == 'COMPLETED':
             serializer = self.get_serializer(instance)
-            return DRFResponse(serializer.data, status=status.HTTP_200_OK)
-        
+            return DRFResponse(self._with_marketing_signal(instance, serializer.data), status=status.HTTP_200_OK)
+
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
-        return DRFResponse(serializer.data)
+        return DRFResponse(self._with_marketing_signal(instance, serializer.data))
 
     def post(self, request, *args, **kwargs):
         # Alias POST to perform the update
@@ -201,7 +260,7 @@ class ResponseSetOptInView(generics.UpdateAPIView):
 
         return DRFResponse({'status': 'opt-in updated', 'suicide_risk_opt_in': response_set.suicide_risk_opt_in})
 
-class AdminT0ResponseListView(generics.ListAPIView):
+class AdminT0ResponseListView(AdminResultsFilterMixin, generics.ListAPIView):
     """
     Researcher-only view to list all completed T0 baseline psychometric assessments.
     """
@@ -210,11 +269,11 @@ class AdminT0ResponseListView(generics.ListAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        return ResponseSet.objects.filter(
+        return self.filter_results(ResponseSet.objects.filter(
             milestone='SIGNUP',
             questionnaire__assessment_type='PSYCHOMETRIC',
             status='COMPLETED'
-        ).select_related('user__group', 'questionnaire').order_by('-completed_at')
+        )).select_related('user__group', 'questionnaire').order_by('-completed_at')
 
 class AdminT0ResponseDetailView(generics.RetrieveAPIView):
     """
@@ -234,7 +293,7 @@ class AdminT0ResponseDetailView(generics.RetrieveAPIView):
         )
 
 
-class AdminT1ResponseListView(generics.ListAPIView):
+class AdminT1ResponseListView(AdminResultsFilterMixin, generics.ListAPIView):
     """
     Researcher-only view to list all completed T1 follow-up (Day 7) psychometric assessments.
     """
@@ -243,11 +302,11 @@ class AdminT1ResponseListView(generics.ListAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        return ResponseSet.objects.filter(
+        return self.filter_results(ResponseSet.objects.filter(
             milestone='7_DAYS',
             questionnaire__assessment_type='PSYCHOMETRIC',
             status='COMPLETED'
-        ).select_related('user__group', 'questionnaire').order_by('-completed_at')
+        )).select_related('user__group', 'questionnaire').order_by('-completed_at')
 
 
 class AdminT1ResponseDetailView(generics.RetrieveAPIView):
@@ -268,7 +327,7 @@ class AdminT1ResponseDetailView(generics.RetrieveAPIView):
         )
 
 
-class AdminTFirstMonthResponseListView(generics.ListAPIView):
+class AdminTFirstMonthResponseListView(AdminResultsFilterMixin, generics.ListAPIView):
     """
     Researcher-only view to list all completed T-First-Month follow-up (Day 30) psychometric assessments.
     """
@@ -277,11 +336,11 @@ class AdminTFirstMonthResponseListView(generics.ListAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        return ResponseSet.objects.filter(
+        return self.filter_results(ResponseSet.objects.filter(
             milestone='1_MONTH',
             questionnaire__assessment_type='PSYCHOMETRIC',
             status='COMPLETED'
-        ).select_related('user__group', 'questionnaire').order_by('-completed_at')
+        )).select_related('user__group', 'questionnaire').order_by('-completed_at')
 
 
 class AdminTFirstMonthResponseDetailView(generics.RetrieveAPIView):
@@ -302,7 +361,7 @@ class AdminTFirstMonthResponseDetailView(generics.RetrieveAPIView):
         )
 
 
-class AdminT2ResponseListView(generics.ListAPIView):
+class AdminT2ResponseListView(AdminResultsFilterMixin, generics.ListAPIView):
     """
     Researcher-only view to list all completed T2 follow-up (Day 90) psychometric assessments.
     """
@@ -311,11 +370,11 @@ class AdminT2ResponseListView(generics.ListAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        return ResponseSet.objects.filter(
+        return self.filter_results(ResponseSet.objects.filter(
             milestone='3_MONTHS',
             questionnaire__assessment_type='PSYCHOMETRIC',
             status='COMPLETED'
-        ).select_related('user__group', 'questionnaire').order_by('-completed_at')
+        )).select_related('user__group', 'questionnaire').order_by('-completed_at')
 
 
 class AdminT2ResponseDetailView(generics.RetrieveAPIView):
@@ -336,7 +395,7 @@ class AdminT2ResponseDetailView(generics.RetrieveAPIView):
         )
 
 
-class AdminT3ResponseListView(generics.ListAPIView):
+class AdminT3ResponseListView(AdminResultsFilterMixin, generics.ListAPIView):
     """
     Researcher-only view to list all completed T3 follow-up (Month 6) psychometric assessments.
     """
@@ -345,11 +404,11 @@ class AdminT3ResponseListView(generics.ListAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        return ResponseSet.objects.filter(
+        return self.filter_results(ResponseSet.objects.filter(
             milestone='6_MONTHS',
             questionnaire__assessment_type='PSYCHOMETRIC',
             status='COMPLETED'
-        ).select_related('user__group', 'questionnaire').order_by('-completed_at')
+        )).select_related('user__group', 'questionnaire').order_by('-completed_at')
 
 
 class AdminT3ResponseDetailView(generics.RetrieveAPIView):
@@ -370,7 +429,7 @@ class AdminT3ResponseDetailView(generics.RetrieveAPIView):
         )
 
 
-class AdminT4ResponseListView(generics.ListAPIView):
+class AdminT4ResponseListView(AdminResultsFilterMixin, generics.ListAPIView):
     """
     Researcher-only view to list all completed T4 follow-up (Month 12) psychometric assessments.
     """
@@ -379,11 +438,11 @@ class AdminT4ResponseListView(generics.ListAPIView):
     pagination_class = StandardResultsSetPagination
 
     def get_queryset(self):
-        return ResponseSet.objects.filter(
+        return self.filter_results(ResponseSet.objects.filter(
             milestone='1_YEAR',
             questionnaire__assessment_type='PSYCHOMETRIC',
             status='COMPLETED'
-        ).select_related('user__group', 'questionnaire').order_by('-completed_at')
+        )).select_related('user__group', 'questionnaire').order_by('-completed_at')
 
 
 class AdminT4ResponseDetailView(generics.RetrieveAPIView):

@@ -307,6 +307,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'questionnaires.tasks.check_and_send_perma_reports',
         'schedule': crontab(hour=8, minute=0),
     },
+    'assign-unassigned-participants': {
+        'task': 'groups.tasks.assign_unassigned_participants',
+        'schedule': crontab(minute=5),
+    },
 }
 # Spectacular Settings
 SPECTACULAR_SETTINGS = {
@@ -324,13 +328,27 @@ EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
 EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='no-reply@psycheversity.com')
+# Second SMTP account used only for the bulk reminder emails (daily / evening / missed-day nudges
+# and admin manual campaigns), so they never use up the main account's daily quota that sign-up
+# codes and other transactional emails depend on. Empty = reminders use the main account too.
+REMINDER_EMAIL_HOST_USER = env('REMINDER_EMAIL_HOST_USER', default='')
+REMINDER_EMAIL_HOST_PASSWORD = env('REMINDER_EMAIL_HOST_PASSWORD', default='')
 SITE_BASE_URL = env('SITE_BASE_URL', default='https://psycheversity.com')
+
+# Signups from this moment on must tick the email-consent box before receiving manual
+# (admin-sent) emails; earlier participants receive them unless they unsubscribe.
+import datetime as _dt
+EMAIL_CONSENT_REQUIRED_FROM = _dt.datetime(2026, 11, 9, tzinfo=_dt.timezone(_dt.timedelta(hours=5)))  # 9 Nov, Pakistan time
 PARTICIPANT_EMAIL_FROM = env(
     'PARTICIPANT_EMAIL_FROM',
     default='Psycheversity Research Team <no-reply@psycheversity.com>',
 )
 PARTICIPANT_EMAIL_REPLY_TO = env('PARTICIPANT_EMAIL_REPLY_TO', default='support@psycheversity.com')
 SUPPORT_ADMIN_EMAIL = env('SUPPORT_ADMIN_EMAIL', default='support@psycheversity.com')
+
+# Make (make.com) webhook that emails a flagged participant the helpline message.
+# Server-side only: never expose to the frontend or commit the URL.
+MAKE_SAFETY_WEBHOOK_URL = env('MAKE_SAFETY_WEBHOOK_URL', default='')
 PARTICIPANT_WITHDRAW_URL = env('PARTICIPANT_WITHDRAW_URL', default='')
 PARTICIPANT_SUPPORT_URL = env('PARTICIPANT_SUPPORT_URL', default='')
 
