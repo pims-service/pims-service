@@ -89,6 +89,15 @@ class User(AbstractUser):
             return self.email_consent
         return True
 
+    @property
+    def accepts_reminder_emails(self):
+        """
+        Whether automatic reminder emails (daily / evening / missed-day reminders, booster
+        nudges, phase invites, assessment due / overdue) may be sent. Unsubscribing (link or
+        profile toggle) stops them all. Codes, ticket replies, reports and certificates still go.
+        """
+        return self.email_unsubscribed_at is None
+
     def set_email_consent(self, value: bool):
         """Records an opt-in or opt-out (profile toggle or unsubscribe link)."""
         now = timezone.now()
